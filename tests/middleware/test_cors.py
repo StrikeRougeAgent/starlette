@@ -1,3 +1,5 @@
+import pytest
+
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
@@ -625,3 +627,78 @@ def test_cors_vary_origin_with_gzip(test_client_factory: TestClientFactory) -> N
         "Accept-Encoding",
         "Origin",
     }
+
+
+@pytest.mark.parametrize(
+    "requested_headers",
+    [
+        "X-Example",
+        "X-Example, Content-Type",
+        "X-Example,",
+        "X-Example, , Content-Type",
+        "X-Example,, Content-Type",
+        " , X-Example",
+        "",
+        " , ",
+    ],
+)
+def test_cors_preflight_ignores_empty_header_list_elements(
+    test_client_factory: TestClientFactory, requested_headers: str
+) -> None:
+    # RFC 9110, section 5.6.1.2: recipients parsing comma-separated lists
+    # must ignore a reasonable number of empty list elements.
+    def homepage(request: Request) -> None:
+        pass  # pragma: no cover
+
+    app = Starlette(
+        routes=[Route("/", endpoint=homepage)],
+        middleware=[
+            Middleware(
+                CORSMiddleware,
+                allow_origins=["https://example.org"],
+                allow_methods=["GET"],
+                allow_headers=["X-Example", "Content-Type"],
+            )
+        ],
+    )
+
+    client = test_client_factory(app)
+
+    headers = {
+        "Origin": "https://example.org",
+        "Access-Control-Request-Method": "GET",
+        "Access-Control-Request-Headers": requested_headers,
+    }
+    response = client.options("/", headers=headers)
+    assert response.status_code == 200
+    assert response.text == "OK"
+
+
+def test_cors_preflight_still_rejects_disallowed_header_with_empty_elements(
+    test_client_factory: TestClientFactory,
+) -> None:
+    def homepage(request: Request) -> None:
+        pass  # pragma: no cover
+
+    app = Starlette(
+        routes=[Route("/", endpoint=homepage)],
+        middleware=[
+            Middleware(
+                CORSMiddleware,
+                allow_origins=["https://example.org"],
+                allow_methods=["GET"],
+                allow_headers=["X-Example"],
+            )
+        ],
+    )
+
+    client = test_client_factory(app)
+
+    headers = {
+        "Origin": "https://example.org",
+        "Access-Control-Request-Method": "GET",
+        "Access-Control-Request-Headers": "X-Nope, , X-Example",
+    }
+    response = client.options("/", headers=headers)
+    assert response.status_code == 400
+    assert response.text == "Disallowed CORS headers"
